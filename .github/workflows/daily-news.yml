@@ -3,11 +3,16 @@ name: Daily News Digest
 
 on:
   schedule:
-    - cron: "30 1 * * *"   # 01:30 UTC = 7:00 AM India time (IST)
+    - cron: "30 1 * * *"   # 01:30 UTC = 7:00 AM India time (IST): send the digest
+    - cron: "0 * * * *"    # every hour: process /start and /stop messages
   workflow_dispatch:        # lets you run it manually from the Actions tab
 
 permissions:
-  contents: write           # needed to save seen.json back to the repo
+  contents: write           # needed to save seen.json and subscribers.enc
+
+concurrency:
+  group: news-agent         # never run two copies at once
+  cancel-in-progress: false
 
 jobs:
   digest:
@@ -24,20 +29,29 @@ jobs:
 
       - name: Run news agent
         env:
+          # hourly schedule = only process subscribers; everything else = send digest
+          MODE: ${{ github.event.schedule == '0 * * * *' && 'sync' || 'digest' }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SUBSCRIBERS_KEY: ${{ secrets.SUBSCRIBERS_KEY }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
         run: python news_agent.py
 
-      - name: Save memory of sent stories
+      - name: Save state (sent stories and subscribers)
         run: |
           git config user.name "news-bot"
           git config user.email "news-bot@users.noreply.github.com"
-          git add seen.json || true
-          git diff --cached --quiet || (git commit -m "Update seen stories" && git push)
+          for f in seen.json subscribers.enc; do
+            if [ -f "$f" ]; then git add "$f"; fi
+          done
+          if ! git diff --cached --quiet; then
+            git commit -m "Update state"
+            git pull --rebase
+            git push
+          fi
